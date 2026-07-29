@@ -10,8 +10,6 @@ const io = socketIO(server, {
     origin: "*",
     methods: ["GET", "POST"]
   },
-
-  // Compatibilidad con clientes Android que usan Engine.IO 3.
   allowEIO3: true
 });
 
@@ -22,17 +20,11 @@ app.get("/", (req, res) => {
 const mesasDisponibles = {};
 
 function safe(value) {
-  return typeof value === "string"
-    ? value.trim()
-    : "";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function buildAvatarCombination(data) {
-  const source =
-    data && typeof data === "object"
-      ? data
-      : {};
-
+  const source = data && typeof data === "object" ? data : {};
   const nested =
     source.avatarCombination &&
     typeof source.avatarCombination === "object"
@@ -45,140 +37,73 @@ function buildAvatarCombination(data) {
       source.banderaDrawable ||
       source.flagDrawable
     ),
-
-    hair: safe(
-      nested.hair ||
-      source.avatarHair
-    ),
-
-    eyes: safe(
-      nested.eyes ||
-      source.avatarEyes
-    ),
-
-    mouth: safe(
-      nested.mouth ||
-      source.avatarMouth
-    ),
-
-    shoes: safe(
-      nested.shoes ||
-      source.avatarShoes
-    )
+    hair: safe(nested.hair || source.avatarHair),
+    eyes: safe(nested.eyes || source.avatarEyes),
+    mouth: safe(nested.mouth || source.avatarMouth),
+    shoes: safe(nested.shoes || source.avatarShoes)
   };
 }
 
 function buildProfile(data) {
-  const source =
-    data && typeof data === "object"
-      ? data
-      : {};
-
-  const avatarCombination =
-    buildAvatarCombination(source);
+  const source = data && typeof data === "object" ? data : {};
+  const avatarCombination = buildAvatarCombination(source);
 
   return {
     jugadorID: safe(source.jugadorID),
-
     playerId: safe(source.jugadorID),
-
     nombre: safe(source.nombre),
-
-    equipoReal: safe(
-      source.equipoReal ||
-      source.equipo
-    ),
-
-    equipoVisualRival: safe(
-      source.equipoVisualRival
-    ),
-
+    equipoReal: safe(source.equipoReal || source.equipo),
+    equipoVisualRival: safe(source.equipoVisualRival),
     grupo: safe(source.grupo),
 
-    banderaDrawable:
-      avatarCombination.flag,
+    banderaDrawable: avatarCombination.flag,
+    flagDrawable: avatarCombination.flag,
 
-    flagDrawable:
-      avatarCombination.flag,
+    avatarHair: avatarCombination.hair,
+    avatarEyes: avatarCombination.eyes,
+    avatarMouth: avatarCombination.mouth,
+    avatarShoes: avatarCombination.shoes,
+    avatarCombination,
 
-    avatarHair:
-      avatarCombination.hair,
-
-    avatarEyes:
-      avatarCombination.eyes,
-
-    avatarMouth:
-      avatarCombination.mouth,
-
-    avatarShoes:
-      avatarCombination.shoes,
-
-    avatarCombination
+    uniformDrawable: safe(
+      source.uniformDrawable ||
+      source.shirtDrawable ||
+      "uniforme_blanco"
+    )
   };
 }
 
 function buildJuegoListo(profile, rivalId) {
   return {
     rival: rivalId,
-
+    playerId: rivalId,
     nombre: profile.nombre,
-
     equipo: profile.equipoReal,
-
     equipoReal: profile.equipoReal,
-
-    equipoVisualRival:
-      profile.equipoVisualRival,
-
+    equipoVisualRival: profile.equipoVisualRival,
     grupo: profile.grupo,
 
-    banderaDrawable:
-      profile.banderaDrawable,
+    banderaDrawable: profile.banderaDrawable,
+    flagDrawable: profile.flagDrawable,
 
-    flagDrawable:
-      profile.flagDrawable,
+    avatarHair: profile.avatarHair,
+    avatarEyes: profile.avatarEyes,
+    avatarMouth: profile.avatarMouth,
+    avatarShoes: profile.avatarShoes,
+    avatarCombination: profile.avatarCombination,
 
-    avatarHair:
-      profile.avatarHair,
-
-    avatarEyes:
-      profile.avatarEyes,
-
-    avatarMouth:
-      profile.avatarMouth,
-
-    avatarShoes:
-      profile.avatarShoes,
-
-    avatarCombination:
-      profile.avatarCombination
+    uniformDrawable: profile.uniformDrawable
   };
 }
 
 io.on("connection", (socket) => {
-  console.log(
-    "✅ Usuario conectado:",
-    socket.id
-  );
+  console.log("✅ Usuario conectado:", socket.id);
 
   socket.on("crearMesa", (data, ack) => {
-    console.log(
-      "📥 crearMesa recibido:",
-      data
-    );
-
     if (!data || typeof data !== "object") {
-      console.log(
-        "❌ crearMesa rechazado: payload inválido"
-      );
-
       if (typeof ack === "function") {
-        ack({
-          ok: false,
-          error: "INVALID_PAYLOAD"
-        });
+        ack({ ok: false, error: "INVALID_PAYLOAD" });
       }
-
       return;
     }
 
@@ -191,18 +116,11 @@ io.on("connection", (socket) => {
       !profile.equipoVisualRival ||
       !profile.grupo
     ) {
-      console.log(
-        "❌ crearMesa rechazado: datos incompletos",
-        profile
-      );
+      console.log("❌ crearMesa incompleto:", profile);
 
       if (typeof ack === "function") {
-        ack({
-          ok: false,
-          error: "INCOMPLETE_PAYLOAD"
-        });
+        ack({ ok: false, error: "INCOMPLETE_PAYLOAD" });
       }
-
       return;
     }
 
@@ -211,12 +129,9 @@ io.on("connection", (socket) => {
       profile
     };
 
-    socket.broadcast.emit(
-      "mesaDisponible",
-      {
-        duenoMesa: profile.jugadorID
-      }
-    );
+    socket.broadcast.emit("mesaDisponible", {
+      duenoMesa: profile.jugadorID
+    });
 
     if (typeof ack === "function") {
       ack({
@@ -227,203 +142,100 @@ io.on("connection", (socket) => {
 
     console.log(
       "✅ Mesa creada:",
-      profile.jugadorID
-    );
-
-    console.log(
-      "🧩 Avatar del dueño:",
+      profile.jugadorID,
+      "uniforme:",
+      profile.uniformDrawable,
+      "avatar:",
       profile.avatarCombination
     );
   });
 
   socket.on("unirseAMesa", (data) => {
-    console.log(
-      "📥 unirseAMesa recibido:",
-      data
-    );
+    if (!data || typeof data !== "object") return;
 
-    if (!data || typeof data !== "object") {
-      console.log(
-        "❌ unirseAMesa rechazado: payload inválido"
-      );
+    const jugadorID = safe(data.jugadorID);
+    const duenoMesa = safe(data.duenoMesa);
+    const mesa = mesasDisponibles[duenoMesa];
+
+    if (!jugadorID || !duenoMesa || !mesa) {
+      console.log("❌ unirseAMesa inválido:", {
+        jugadorID,
+        duenoMesa,
+        mesaEncontrada: Boolean(mesa)
+      });
       return;
     }
 
-    const jugadorID = safe(
-      data.jugadorID
-    );
-
-    const duenoMesa = safe(
-      data.duenoMesa
-    );
-
-    if (!jugadorID || !duenoMesa) {
-      console.log(
-        "❌ unirseAMesa rechazado: faltan identificadores",
-        {
-          jugadorID,
-          duenoMesa
-        }
-      );
-      return;
-    }
-
-    const mesa =
-      mesasDisponibles[duenoMesa];
-
-    if (!mesa) {
-      console.log(
-        "❌ Mesa no encontrada:",
-        duenoMesa
-      );
-      return;
-    }
-
-    const socketDueno =
-      io.sockets.sockets.get(
-        mesa.socketId
-      );
+    const socketDueno = io.sockets.sockets.get(mesa.socketId);
 
     if (!socketDueno) {
-      console.log(
-        "❌ Socket del dueño no encontrado:",
-        duenoMesa
-      );
-
-      delete mesasDisponibles[
-        duenoMesa
-      ];
-
+      delete mesasDisponibles[duenoMesa];
       return;
     }
 
-    const guestProfile =
-      buildProfile(data);
-
-    const ownerProfile =
-      mesa.profile;
+    const guestProfile = buildProfile(data);
+    const ownerProfile = mesa.profile;
 
     socket.emit(
       "juegoListo",
-      buildJuegoListo(
-        ownerProfile,
-        duenoMesa
-      )
+      buildJuegoListo(ownerProfile, duenoMesa)
     );
 
     socketDueno.emit(
       "juegoListo",
-      buildJuegoListo(
-        guestProfile,
-        jugadorID
-      )
+      buildJuegoListo(guestProfile, jugadorID)
     );
 
-    delete mesasDisponibles[
-      duenoMesa
-    ];
+    delete mesasDisponibles[duenoMesa];
 
     console.log(
       "✅ Juego listo:",
       duenoMesa,
       "vs",
-      jugadorID
-    );
-
-    console.log(
-      "🧩 Avatar dueño:",
-      ownerProfile.avatarCombination
-    );
-
-    console.log(
-      "🧩 Avatar invitado:",
-      guestProfile.avatarCombination
+      jugadorID,
+      "uniformes:",
+      ownerProfile.uniformDrawable,
+      guestProfile.uniformDrawable
     );
   });
 
   socket.on("jugada", (data) => {
-    socket.broadcast.emit(
-      "jugada",
-      data
-    );
+    socket.broadcast.emit("jugada", data);
   });
 
   socket.on("ballMove", (data) => {
-    socket.broadcast.emit(
-      "ballMove",
-      data
-    );
+    socket.broadcast.emit("ballMove", data);
   });
 
-  socket.on(
-    "patearBalon",
-    (data) => {
-      socket.broadcast.emit(
-        "patearBalon",
-        data
-      );
-    }
-  );
+  socket.on("patearBalon", (data) => {
+    socket.broadcast.emit("patearBalon", data);
+  });
 
   socket.on("evento", (data) => {
-    socket.broadcast.emit(
-      "evento",
-      data
-    );
+    socket.broadcast.emit("evento", data);
   });
 
-  socket.on(
-    "disconnect",
-    (reason) => {
-      for (
-        const [jugadorID, mesa]
-        of Object.entries(
-          mesasDisponibles
-        )
-      ) {
-        if (
-          mesa.socketId ===
-          socket.id
-        ) {
-          delete mesasDisponibles[
-            jugadorID
-          ];
-
-          console.log(
-            "🗑️ Mesa eliminada:",
-            jugadorID
-          );
-        }
+  socket.on("disconnect", (reason) => {
+    for (const [jugadorID, mesa] of Object.entries(mesasDisponibles)) {
+      if (mesa.socketId === socket.id) {
+        delete mesasDisponibles[jugadorID];
       }
-
-      console.log(
-        "❌ Usuario desconectado:",
-        socket.id,
-        "razón:",
-        reason
-      );
     }
-  );
+
+    console.log(
+      "❌ Usuario desconectado:",
+      socket.id,
+      "razón:",
+      reason
+    );
+  });
 });
 
-/*
- * IMPORTANTE:
- *
- * En Railway, tu dominio público está configurado para:
- *
- * Port 3000
- *
- * Por eso el servidor debe escuchar directamente en 3000.
- * No uses process.env.PORT en esta configuración.
- */
+// Railway Public Networking está dirigido al puerto 3000.
 const PORT = 3000;
 
-server.listen(
-  PORT,
-  "0.0.0.0",
-  () => {
-    console.log(
-      `🚀 Servidor WebSocket corriendo en puerto ${PORT}`
-    );
-  }
-);
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(
+    `🚀 Servidor WebSocket corriendo en puerto ${PORT}`
+  );
+});
