@@ -1,5 +1,3 @@
-"use strict";
-
 const express = require("express");
 const http = require("http");
 const socketIO = require("socket.io");
@@ -9,563 +7,313 @@ const server = http.createServer(app);
 
 const io = socketIO(server, {
   cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  },
-
-  /*
-   * No obligamos al cliente a usar un transporte concreto.
-   * Socket.IO negociará polling/WebSocket según corresponda.
-   */
-  pingTimeout: 20000,
-  pingInterval: 25000
+    origin: "*"
+  }
 });
 
-/*
- * Railway entrega su propio puerto mediante process.env.PORT.
- * En local continuará usando 3000.
- */
-const PORT = Number(process.env.PORT || 3000);
-
-/*
- * Se mantiene el mismo concepto del servidor anterior:
- *
- * {
- *   "correo-del-dueño": {
- *      socketId: "...",
- *      jugadorID: "...",
- *      nombre: "...",
- *      avatarURL: "...",
- *      ...
- *   }
- * }
- */
-const mesasDisponibles = Object.create(null);
-
-/* =========================================================
- * UTILIDADES
- * ========================================================= */
-
-function texto(valor, maximo = 500) {
-  if (valor === null || valor === undefined) {
-    return "";
-  }
-
-  return String(valor)
-    .trim()
-    .slice(0, maximo);
-}
-
-function esObjeto(valor) {
-  return valor !== null
-    && typeof valor === "object"
-    && !Array.isArray(valor);
-}
-
-function urlRemota(valor) {
-  const url = texto(valor, 2000);
-
-  if (/^https?:\/\//i.test(url)) {
-    return url;
-  }
-
-  return "";
-}
-
-/*
- * Aceptamos únicamente los tipos usados actualmente en Android.
- */
-function tipoAvatarSeguro(valor) {
-  const tipo = texto(valor, 40).toLowerCase();
-
-  switch (tipo) {
-    case "asset":
-    case "remote_url":
-    case "local_uri":
-      return tipo;
-
-    default:
-      return "";
-  }
-}
-
-/*
- * Construye el perfil usando claves antiguas y nuevas.
- *
- * Esto permite seguir usando:
- *
- * avatarURL
- *
- * pero también enviar:
- *
- * avatarType
- * avatarValue
- * avatarRemoteUrl
- */
-function construirPerfil(datos = {}) {
-  if (!esObjeto(datos)) {
-    return null;
-  }
-
-  const jugadorID = texto(
-    datos.jugadorID || datos.playerId,
-    250
-  );
-
-  if (!jugadorID) {
-    return null;
-  }
-
-  const nombre = texto(
-    datos.nombre || jugadorID,
-    150
-  );
-
-  const equipoReal = texto(
-    datos.equipoReal || datos.equipo,
-    150
-  );
-
-  const equipoVisualRival = texto(
-    datos.equipoVisualRival,
-    150
-  );
-
-  const grupo = texto(
-    datos.grupo,
-    100
-  );
-
-  const banderaDrawable = texto(
-    datos.banderaDrawable
-      || datos.flagDrawable
-      || datos.bandera
-      || datos.equipoBandera,
-    150
-  );
-
-  const balonDrawable = texto(
-    datos.balonDrawable
-      || datos.ballDrawable
-      || datos.balon,
-    150
-  );
-
-  let avatarType = tipoAvatarSeguro(
-    datos.avatarType
-  );
-
-  let avatarValue = texto(
-    datos.avatarValue || datos.avatarURL,
-    2000
-  );
-
-  let avatarRemoteUrl = urlRemota(
-    datos.avatarRemoteUrl || datos.avatarURL
-  );
-
-  /*
-   * Compatibilidad con el protocolo anterior.
-   *
-   * Si solo llega avatarURL:
-   * - Una URL HTTP se considera remote_url.
-   * - Un nombre de drawable se considera asset.
-   */
-  if (!avatarType) {
-    if (avatarRemoteUrl) {
-      avatarType = "remote_url";
-      avatarValue = avatarRemoteUrl;
-    } else if (avatarValue) {
-      avatarType = "asset";
-    }
-  }
-
-  /*
-   * Una URI content:// pertenece únicamente al dispositivo local.
-   * Nunca se manda al rival como una imagen utilizable.
-   *
-   * Si Android ya subió el avatar y mandó avatarRemoteUrl,
-   * convertimos el perfil en remote_url.
-   */
-  if (avatarType === "local_uri") {
-    if (avatarRemoteUrl) {
-      avatarType = "remote_url";
-      avatarValue = avatarRemoteUrl;
-    } else {
-      /*
-       * Conservamos el tipo para diagnóstico, pero no enviamos
-       * el content:// como avatarURL del rival.
-       */
-      avatarValue = "";
-    }
-  }
-
-  if (avatarType === "remote_url") {
-    const urlFinal =
-      avatarRemoteUrl || urlRemota(avatarValue);
-
-    avatarRemoteUrl = urlFinal;
-    avatarValue = urlFinal;
-  }
-
-  /*
-   * avatarURL permanece porque las clases actuales lo esperan.
-   *
-   * Para remote_url contiene la URL.
-   * Para asset contiene el nombre del drawable.
-   */
-  const avatarURL =
-    avatarRemoteUrl || avatarValue || "";
-
-  return {
-    jugadorID,
-    playerId: jugadorID,
-
-    nombre,
-
-    equipoReal,
-    equipo: equipoReal,
-    equipoVisualRival,
-    grupo,
-
-    banderaDrawable,
-    flagDrawable: banderaDrawable,
-
-    balonDrawable,
-    ballDrawable: balonDrawable,
-
-    avatarURL,
-    avatarType,
-    avatarValue,
-    avatarRemoteUrl,
-
-    platform: texto(datos.platform || "android", 30),
-    compatVersion: Number(datos.compatVersion || 1)
-  };
-}
-
-/*
- * Perfil que se envía dentro de juegoListo.
- *
- * Incluye claves antiguas y nuevas para que GameActivity pueda
- * migrar sin que el matchmaking deje de funcionar.
- */
-function perfilParaJuego(perfil) {
-  if (!perfil) {
-    return {};
-  }
-
-  return {
-    jugadorID: perfil.jugadorID,
-    playerId: perfil.jugadorID,
-
-    nombre: perfil.nombre,
-
-    equipoReal: perfil.equipoReal,
-    equipo: perfil.equipoReal,
-    equipoVisualRival: perfil.equipoVisualRival,
-    grupo: perfil.grupo,
-
-    banderaDrawable: perfil.banderaDrawable,
-    flagDrawable: perfil.banderaDrawable,
-
-    balonDrawable: perfil.balonDrawable,
-    ballDrawable: perfil.balonDrawable,
-
-    avatarURL: perfil.avatarURL,
-    avatarType: perfil.avatarType,
-    avatarValue: perfil.avatarValue,
-    avatarRemoteUrl: perfil.avatarRemoteUrl,
-
-    platform: perfil.platform,
-    compatVersion: perfil.compatVersion
-  };
-}
-
-function eliminarMesasDelSocket(socketId) {
-  for (const jugadorID of Object.keys(mesasDisponibles)) {
-    const mesa = mesasDisponibles[jugadorID];
-
-    if (mesa && mesa.socketId === socketId) {
-      delete mesasDisponibles[jugadorID];
-
-      console.log(
-        `🗑️ Mesa eliminada por desconexión: ${jugadorID}`
-      );
-    }
-  }
-}
-
-/* =========================================================
- * RUTAS HTTP
- * ========================================================= */
-
-app.get("/", (_req, res) => {
-  res
-    .status(200)
-    .send("✅ Servidor WebSocket activo");
+// ✅ Estado visible desde navegador
+app.get("/", (req, res) => {
+  res.send("✅ Servidor WebSocket activo");
 });
 
-app.get("/health", (_req, res) => {
-  res.status(200).json({
-    ok: true,
-    mesasEsperando: Object.keys(mesasDisponibles).length,
-    timestamp: Date.now()
-  });
-});
+// 🗂️ Almacenar todas las mesas disponibles
+const mesasDisponibles = {};
 
-/* =========================================================
- * SOCKET.IO
- * ========================================================= */
-
-io.on("connection", socket => {
+io.on("connection", (socket) => {
   console.log("✅ Usuario conectado:", socket.id);
 
-  /*
-   * Se conserva para depuración.
-   */
+  // 🔍 Escuchar todos los eventos para depuración
   socket.onAny((event, ...args) => {
-    console.log(
-      `📡 Evento recibido desde ${socket.id}: ${event}`,
-      args
-    );
+    console.log(`📡 Evento recibido: ${event}`, args);
   });
 
-  /* ---------------------------------------------------------
-   * JUGADAS
-   * --------------------------------------------------------- */
-
-  socket.on("jugada", data => {
-    if (!esObjeto(data)) {
-      console.log("⚠️ Jugada inválida:", data);
-      return;
-    }
-
+  // 🎮 Jugada enviada
+  socket.on("jugada", (data) => {
     console.log("🎮 Jugada recibida:", data);
-
-    /*
-     * Se conserva broadcast porque cambiarlo por rooms podría
-     * romper el funcionamiento anterior.
-     */
     socket.broadcast.emit("jugada", data);
   });
 
-  socket.on("ballMove", data => {
-    if (!esObjeto(data)) {
-      return;
-    }
-
+  // ⚽ Movimiento continuo del balón
+  socket.on("ballMove", (data) => {
+    console.log("⚽ Movimiento del balón:", data);
     socket.broadcast.emit("ballMove", data);
   });
 
-  socket.on("patearBalon", data => {
-    if (!esObjeto(data)) {
-      return;
-    }
-
+  // 💥 Impulso o patada al balón
+  socket.on("patearBalon", (data) => {
+    console.log("💥 Evento patearBalon recibido:", data);
     socket.broadcast.emit("patearBalon", data);
   });
 
-  /* ---------------------------------------------------------
-   * CREAR MESA
-   * --------------------------------------------------------- */
-
-  socket.on("crearMesa", data => {
-    const perfilDueno = construirPerfil(data);
-
-    if (!perfilDueno) {
-      console.log(
-        "⚠️ crearMesa rechazado: jugadorID faltante",
-        data
-      );
+  // 🧩 Crear mesa
+  socket.on("crearMesa", (data) => {
+    if (!data || typeof data !== "object") {
+      console.log("⚠️ Datos inválidos para crear mesa:", data);
       return;
     }
 
+    const {
+      jugadorID,
+      nombre,
+      avatarURL,
+      avatarType,
+      avatarValue,
+      avatarRemoteUrl,
+      banderaDrawable,
+      flagDrawable,
+      balonDrawable,
+      ballDrawable,
+      equipoReal,
+      equipoVisualRival,
+      grupo
+    } = data;
+
     /*
-     * Conservamos las validaciones necesarias del protocolo
-     * anterior, pero avatarURL ya no es obligatorio.
-     *
-     * Un jugador puede no tener avatar personalizado y usar
-     * únicamente su bandera.
+     * Se conservan las mismas validaciones del servidor anterior.
+     * avatarURL sigue siendo obligatorio porque la versión Android
+     * actual ya lo enviaba así.
      */
     if (
-      !perfilDueno.nombre
-      || !perfilDueno.equipoReal
-      || !perfilDueno.equipoVisualRival
-      || !perfilDueno.grupo
+      !jugadorID ||
+      !nombre ||
+      !avatarURL ||
+      !equipoReal ||
+      !equipoVisualRival ||
+      !grupo
     ) {
-      console.log(
-        "⚠️ Datos incompletos para crear mesa:",
-        perfilDueno
-      );
+      console.log("⚠️ Datos incompletos para crear mesa:", data);
       return;
     }
 
-    /*
-     * Si el mismo jugador crea otra mesa, sustituimos solamente
-     * su mesa anterior.
-     */
-    mesasDisponibles[perfilDueno.jugadorID] = {
+    mesasDisponibles[jugadorID] = {
       socketId: socket.id,
-      perfil: perfilDueno,
-      createdAt: Date.now()
+
+      jugadorID,
+      nombre,
+
+      // Compatibilidad anterior
+      avatarURL,
+
+      // Datos nuevos del avatar
+      avatarType: avatarType || "",
+      avatarValue: avatarValue || avatarURL || "",
+      avatarRemoteUrl: avatarRemoteUrl || "",
+
+      // Bandera
+      banderaDrawable:
+        banderaDrawable || flagDrawable || "",
+
+      // Balón
+      balonDrawable:
+        balonDrawable || ballDrawable || "",
+
+      equipoReal,
+      equipoVisualRival,
+      grupo
     };
 
-    console.log("🧩 Mesa creada");
-    console.log("👤 ID:", perfilDueno.jugadorID);
-    console.log("📛 Nombre:", perfilDueno.nombre);
-    console.log("🖼️ Avatar:", {
-      type: perfilDueno.avatarType,
-      value: perfilDueno.avatarValue,
-      remoteUrl: perfilDueno.avatarRemoteUrl,
-      legacyUrl: perfilDueno.avatarURL
-    });
-    console.log("⚽ Equipo:", perfilDueno.equipoReal);
-    console.log("🏴 Bandera:", perfilDueno.banderaDrawable);
-    console.log("🧵 Grupo:", perfilDueno.grupo);
+    console.log("🧩 Mesa creada:");
+    console.log("👤 ID:", jugadorID);
+    console.log("📛 Nombre:", nombre);
+    console.log("🖼️ Avatar URL:", avatarURL);
+    console.log("🖼️ Avatar Type:", avatarType || "");
+    console.log(
+      "🖼️ Avatar Value:",
+      avatarValue || avatarURL || ""
+    );
+    console.log(
+      "🖼️ Avatar Remote URL:",
+      avatarRemoteUrl || ""
+    );
+    console.log(
+      "🏴 Bandera:",
+      banderaDrawable || flagDrawable || ""
+    );
+    console.log(
+      "⚽ Balón:",
+      balonDrawable || ballDrawable || ""
+    );
+    console.log("🇲🇽 Equipo Real:", equipoReal);
+    console.log(
+      "🏴 Equipo Visual Rival:",
+      equipoVisualRival
+    );
+    console.log("🧵 Grupo:", grupo);
 
     /*
-     * MUY IMPORTANTE:
-     *
-     * Se conserva exactamente el evento y la estructura que
-     * disparaban la ventana modal anteriormente.
-     *
-     * No agregamos rooms ni sustituimos el listener.
+     * NO SE CAMBIA.
+     * Este evento es el que muestra la ventana modal
+     * en el otro teléfono.
      */
     socket.broadcast.emit("mesaDisponible", {
-      duenoMesa: perfilDueno.jugadorID
+      duenoMesa: jugadorID
     });
 
     console.log(
-      "📨 mesaDisponible emitido:",
-      perfilDueno.jugadorID
+      "📨 mesaDisponible enviado para:",
+      jugadorID
     );
   });
 
-  /* ---------------------------------------------------------
-   * UNIRSE A MESA
-   * --------------------------------------------------------- */
-
-  socket.on("unirseAMesa", data => {
-    if (!esObjeto(data)) {
-      console.log("⚠️ unirseAMesa recibió datos inválidos");
+  // 🔗 Unirse a una mesa
+  socket.on("unirseAMesa", (data) => {
+    if (!data || typeof data !== "object") {
+      console.log("⚠️ Datos inválidos para unirse:", data);
       return;
     }
 
-    const duenoMesa = texto(
-      data.duenoMesa,
-      250
-    );
+    const {
+      jugadorID,
+      duenoMesa,
 
-    const perfilInvitado = construirPerfil(data);
+      nombre,
+      avatarURL,
+      avatarType,
+      avatarValue,
+      avatarRemoteUrl,
+
+      banderaDrawable,
+      flagDrawable,
+
+      balonDrawable,
+      ballDrawable,
+
+      equipoReal,
+      equipo,
+      equipoVisualRival,
+      grupo
+    } = data;
+
+    if (!jugadorID || !duenoMesa) {
+      console.log(
+        "⚠️ Faltan jugadorID o duenoMesa:",
+        data
+      );
+      return;
+    }
+
     const mesa = mesasDisponibles[duenoMesa];
 
-    if (!duenoMesa) {
-      console.log(
-        "⚠️ unirseAMesa sin duenoMesa:",
-        data
-      );
-      return;
-    }
-
-    if (!perfilInvitado) {
-      console.log(
-        "⚠️ unirseAMesa sin perfil del invitado:",
-        data
-      );
-      return;
-    }
-
-    if (!mesa || !mesa.perfil) {
+    if (!mesa) {
       console.log(
         `❗ Mesa no encontrada para ${duenoMesa}`
       );
-
-      socket.emit("errorMesa", {
-        tipo: "MESA_NO_ENCONTRADA",
-        duenoMesa
-      });
-
       return;
     }
 
-    if (
-      perfilInvitado.jugadorID
-        .toLowerCase() === duenoMesa.toLowerCase()
-    ) {
-      console.log(
-        "⚠️ Un jugador intentó unirse a su propia mesa"
-      );
-      return;
-    }
-
+    const socketIdDueno = mesa.socketId;
     const socketDueno =
-      io.sockets.sockets.get(mesa.socketId);
+      io.sockets.sockets.get(socketIdDueno);
 
     if (!socketDueno) {
       console.log(
-        `❗ El dueño ${duenoMesa} ya no está conectado`
+        `❗ Socket del dueño no encontrado: ${duenoMesa}`
       );
 
       delete mesasDisponibles[duenoMesa];
-
-      socket.emit("errorMesa", {
-        tipo: "DUENO_DESCONECTADO",
-        duenoMesa
-      });
-
       return;
     }
 
-    const perfilDueno = mesa.perfil;
-
     console.log(
-      `🎮 ${perfilInvitado.jugadorID}`
-        + ` se unió a la mesa de ${duenoMesa}`
+      `🎮 ${jugadorID} se unió a la mesa de ${duenoMesa}`
     );
 
     /*
-     * INVITADO:
-     * recibe el perfil completo del dueño.
+     * =====================================================
+     * DATOS DEL INVITADO
+     * =====================================================
      *
-     * Se mantienen rival, nombre, avatarURL, equipo y grupo,
-     * que ya usaba tu aplicación.
+     * El dueño necesita estos datos para mostrar:
+     * - avatar del invitado
+     * - nombre
+     * - bandera
+     * - balón
+     * - equipo
+     */
+    const perfilInvitado = {
+      jugadorID,
+      nombre: nombre || jugadorID,
+
+      avatarURL: avatarURL || "",
+      avatarType: avatarType || "",
+      avatarValue:
+        avatarValue || avatarURL || "",
+      avatarRemoteUrl:
+        avatarRemoteUrl || "",
+
+      banderaDrawable:
+        banderaDrawable || flagDrawable || "",
+
+      balonDrawable:
+        balonDrawable || ballDrawable || "",
+
+      equipoReal:
+        equipoReal || equipo || "",
+
+      equipoVisualRival:
+        equipoVisualRival || "",
+
+      grupo:
+        grupo || mesa.grupo || ""
+    };
+
+    /*
+     * =====================================================
+     * INVITADO RECIBE LOS DATOS DEL DUEÑO
+     * =====================================================
      *
-     * También recibe rivalProfile y las claves nuevas.
+     * Se conservan las claves anteriores:
+     * rival
+     * nombre
+     * avatarURL
+     * equipo
+     * grupo
+     *
+     * Y se agregan los datos completos del avatar.
      */
     socket.emit("juegoListo", {
-      rival: perfilDueno.jugadorID,
+      rival: duenoMesa,
 
-      nombre: perfilDueno.nombre,
-      avatarURL: perfilDueno.avatarURL,
-      equipo: perfilDueno.equipoReal,
-      grupo: perfilDueno.grupo,
+      nombre: mesa.nombre,
+      avatarURL: mesa.avatarURL,
+      equipo: mesa.equipoReal,
+      grupo: mesa.grupo,
 
-      avatarType: perfilDueno.avatarType,
-      avatarValue: perfilDueno.avatarValue,
-      avatarRemoteUrl: perfilDueno.avatarRemoteUrl,
+      avatarType: mesa.avatarType || "",
+      avatarValue:
+        mesa.avatarValue || mesa.avatarURL || "",
+      avatarRemoteUrl:
+        mesa.avatarRemoteUrl || "",
 
-      banderaDrawable: perfilDueno.banderaDrawable,
-      flagDrawable: perfilDueno.banderaDrawable,
+      banderaDrawable:
+        mesa.banderaDrawable || "",
+      flagDrawable:
+        mesa.banderaDrawable || "",
 
-      balonDrawable: perfilDueno.balonDrawable,
-      ballDrawable: perfilDueno.balonDrawable,
+      balonDrawable:
+        mesa.balonDrawable || "",
+      ballDrawable:
+        mesa.balonDrawable || "",
 
-      rivalProfile: perfilParaJuego(perfilDueno),
-      localProfile: perfilParaJuego(perfilInvitado),
-
-      soyJugador1: false,
-      duenoMesa
+      equipoReal: mesa.equipoReal,
+      equipoVisualRival:
+        mesa.equipoVisualRival || ""
     });
 
     /*
-     * DUEÑO:
-     * antes solo recibía:
+     * =====================================================
+     * DUEÑO RECIBE LOS DATOS COMPLETOS DEL INVITADO
+     * =====================================================
      *
-     * { rival: jugadorID }
+     * Este es el cambio principal.
      *
-     * Ese era el problema principal. Ahora recibe exactamente
-     * los mismos datos completos del invitado.
+     * Antes el dueño únicamente recibía:
+     *
+     * {
+     *   rival: jugadorID
+     * }
+     *
+     * Ahora recibe el perfil completo del rival.
      */
     socketDueno.emit("juegoListo", {
       rival: perfilInvitado.jugadorID,
@@ -577,72 +325,83 @@ io.on("connection", socket => {
 
       avatarType: perfilInvitado.avatarType,
       avatarValue: perfilInvitado.avatarValue,
-      avatarRemoteUrl: perfilInvitado.avatarRemoteUrl,
+      avatarRemoteUrl:
+        perfilInvitado.avatarRemoteUrl,
 
-      banderaDrawable: perfilInvitado.banderaDrawable,
-      flagDrawable: perfilInvitado.banderaDrawable,
+      banderaDrawable:
+        perfilInvitado.banderaDrawable,
+      flagDrawable:
+        perfilInvitado.banderaDrawable,
 
-      balonDrawable: perfilInvitado.balonDrawable,
-      ballDrawable: perfilInvitado.balonDrawable,
+      balonDrawable:
+        perfilInvitado.balonDrawable,
+      ballDrawable:
+        perfilInvitado.balonDrawable,
 
-      rivalProfile: perfilParaJuego(perfilInvitado),
-      localProfile: perfilParaJuego(perfilDueno),
-
-      soyJugador1: true,
-      duenoMesa
+      equipoReal:
+        perfilInvitado.equipoReal,
+      equipoVisualRival:
+        perfilInvitado.equipoVisualRival
     });
 
-    /*
-     * La mesa se elimina únicamente después de enviar
-     * juegoListo a ambos.
-     */
-    delete mesasDisponibles[duenoMesa];
-
     console.log(
-      "✅ juegoListo enviado a ambos jugadores",
-      {
-        dueno: perfilDueno.jugadorID,
-        invitado: perfilInvitado.jugadorID,
-        avatarDueno: perfilDueno.avatarURL,
-        avatarInvitado: perfilInvitado.avatarURL
-      }
+      "✅ juegoListo enviado a ambos jugadores"
     );
+
+    console.log("👤 Dueño:", {
+      jugadorID: duenoMesa,
+      nombre: mesa.nombre,
+      avatarURL: mesa.avatarURL
+    });
+
+    console.log("👤 Invitado:", {
+      jugadorID: perfilInvitado.jugadorID,
+      nombre: perfilInvitado.nombre,
+      avatarURL: perfilInvitado.avatarURL
+    });
+
+    // Eliminar la mesa después de vincular a ambos
+    delete mesasDisponibles[duenoMesa];
   });
 
-  /* ---------------------------------------------------------
-   * EVENTO GENÉRICO
-   * --------------------------------------------------------- */
-
-  socket.on("evento", data => {
-    if (!esObjeto(data)) {
+  // 🎯 Evento personalizado genérico
+  socket.on("evento", (data) => {
+    if (!data || typeof data !== "object") {
       console.log("⚠️ Evento inválido:", data);
       return;
     }
 
+    console.log(
+      "🎯 Evento personalizado recibido:",
+      data
+    );
+
     socket.broadcast.emit("evento", data);
   });
 
-  /* ---------------------------------------------------------
-   * DESCONEXIÓN
-   * --------------------------------------------------------- */
+  // ❌ Desconexión
+  socket.on("disconnect", () => {
+    console.log("❌ Usuario desconectado:", socket.id);
 
-  socket.on("disconnect", reason => {
-    console.log(
-      "❌ Usuario desconectado:",
-      socket.id,
-      reason
-    );
+    for (
+      const [jugadorID, mesa]
+      of Object.entries(mesasDisponibles)
+    ) {
+      if (mesa.socketId === socket.id) {
+        delete mesasDisponibles[jugadorID];
 
-    eliminarMesasDelSocket(socket.id);
+        console.log(
+          `🗑️ Mesa eliminada de ${jugadorID}`
+        );
+
+        break;
+      }
+    }
   });
 });
 
-/* =========================================================
- * INICIO
- * ========================================================= */
-
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(3000, () => {
   console.log(
-    `🚀 Servidor WebSocket corriendo en puerto ${PORT}`
+    "🚀 Servidor WebSocket corriendo en puerto 3000"
   );
 });
