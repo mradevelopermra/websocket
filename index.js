@@ -1,241 +1,55 @@
+"use strict";
+
 const express = require("express");
 const http = require("http");
-const socketIO = require("socket.io");
+const { Server } = require("socket.io");
+const { attach } = require("./src/server");
 
 const app = express();
 const server = http.createServer(app);
 
-const io = socketIO(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  },
-  allowEIO3: true
+const io = new Server(server, {
+  cors: { origin: "*", methods: ["GET", "POST"] },
+  allowEIO3: true,
+  // Los payloads del juego son pequeños; esto evita abusos con mensajes enormes.
+  maxHttpBufferSize: 64 * 1024,
+  pingInterval: 10000,
+  pingTimeout: 8000
 });
+
+function envInt(name) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+const v4Options = {};
+for (const [key, env] of [
+  ["searchTimeoutMs", "SEARCH_TIMEOUT_MS"],
+  ["formationMs", "FORMATION_MS"],
+  ["shotMs", "SHOT_MS"],
+  ["resultTimeoutMs", "RESULT_TIMEOUT_MS"],
+  ["presentMaxMs", "PRESENT_MAX_MS"],
+  ["graceMs", "GRACE_MS"],
+  ["startDelayMs", "START_DELAY_MS"]
+]) {
+  const value = envInt(env);
+  if (value !== undefined) v4Options[key] = value;
+}
+
+const game = attach(io, { v4: v4Options });
 
 app.get("/", (req, res) => {
   res.status(200).send("Servidor WebSocket activo");
 });
 
-const mesasDisponibles = {};
-
-function safe(value) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function buildAvatarCombination(data) {
-  const source = data && typeof data === "object" ? data : {};
-  const nested =
-    source.avatarCombination &&
-    typeof source.avatarCombination === "object"
-      ? source.avatarCombination
-      : {};
-
-  return {
-    flag: safe(
-      nested.flag ||
-      source.banderaDrawable ||
-      source.flagDrawable
-    ),
-    hair: safe(nested.hair || source.avatarHair),
-    eyes: safe(nested.eyes || source.avatarEyes),
-    mouth: safe(nested.mouth || source.avatarMouth),
-    shoes: safe(nested.shoes || source.avatarShoes)
-  };
-}
-
-function buildProfile(data) {
-  const source = data && typeof data === "object" ? data : {};
-  const avatarCombination = buildAvatarCombination(source);
-
-  return {
-    jugadorID: safe(source.jugadorID),
-    playerId: safe(source.jugadorID),
-    nombre: safe(source.nombre),
-    equipoReal: safe(source.equipoReal || source.equipo),
-    equipoVisualRival: safe(source.equipoVisualRival),
-    grupo: safe(source.grupo),
-
-    banderaDrawable: avatarCombination.flag,
-    flagDrawable: avatarCombination.flag,
-
-    avatarHair: avatarCombination.hair,
-    avatarEyes: avatarCombination.eyes,
-    avatarMouth: avatarCombination.mouth,
-    avatarShoes: avatarCombination.shoes,
-    avatarCombination,
-
-    uniformDrawable: safe(
-      source.uniformDrawable ||
-      source.shirtDrawable ||
-      "uniforme_blanco"
-    )
-  };
-}
-
-function buildJuegoListo(profile, rivalId) {
-  return {
-    rival: rivalId,
-    playerId: rivalId,
-    nombre: profile.nombre,
-    equipo: profile.equipoReal,
-    equipoReal: profile.equipoReal,
-    equipoVisualRival: profile.equipoVisualRival,
-    grupo: profile.grupo,
-
-    banderaDrawable: profile.banderaDrawable,
-    flagDrawable: profile.flagDrawable,
-
-    avatarHair: profile.avatarHair,
-    avatarEyes: profile.avatarEyes,
-    avatarMouth: profile.avatarMouth,
-    avatarShoes: profile.avatarShoes,
-    avatarCombination: profile.avatarCombination,
-
-    uniformDrawable: profile.uniformDrawable
-  };
-}
-
-io.on("connection", (socket) => {
-  console.log("✅ Usuario conectado:", socket.id);
-
-  socket.on("crearMesa", (data, ack) => {
-    if (!data || typeof data !== "object") {
-      if (typeof ack === "function") {
-        ack({ ok: false, error: "INVALID_PAYLOAD" });
-      }
-      return;
-    }
-
-    const profile = buildProfile(data);
-
-    if (
-      !profile.jugadorID ||
-      !profile.nombre ||
-      !profile.equipoReal ||
-      !profile.equipoVisualRival ||
-      !profile.grupo
-    ) {
-      console.log("❌ crearMesa incompleto:", profile);
-
-      if (typeof ack === "function") {
-        ack({ ok: false, error: "INCOMPLETE_PAYLOAD" });
-      }
-      return;
-    }
-
-    mesasDisponibles[profile.jugadorID] = {
-      socketId: socket.id,
-      profile
-    };
-
-    socket.broadcast.emit("mesaDisponible", {
-      duenoMesa: profile.jugadorID
-    });
-
-    if (typeof ack === "function") {
-      ack({
-        ok: true,
-        duenoMesa: profile.jugadorID
-      });
-    }
-
-    console.log(
-      "✅ Mesa creada:",
-      profile.jugadorID,
-      "uniforme:",
-      profile.uniformDrawable,
-      "avatar:",
-      profile.avatarCombination
-    );
-  });
-
-  socket.on("unirseAMesa", (data) => {
-    if (!data || typeof data !== "object") return;
-
-    const jugadorID = safe(data.jugadorID);
-    const duenoMesa = safe(data.duenoMesa);
-    const mesa = mesasDisponibles[duenoMesa];
-
-    if (!jugadorID || !duenoMesa || !mesa) {
-      console.log("❌ unirseAMesa inválido:", {
-        jugadorID,
-        duenoMesa,
-        mesaEncontrada: Boolean(mesa)
-      });
-      return;
-    }
-
-    const socketDueno = io.sockets.sockets.get(mesa.socketId);
-
-    if (!socketDueno) {
-      delete mesasDisponibles[duenoMesa];
-      return;
-    }
-
-    const guestProfile = buildProfile(data);
-    const ownerProfile = mesa.profile;
-
-    socket.emit(
-      "juegoListo",
-      buildJuegoListo(ownerProfile, duenoMesa)
-    );
-
-    socketDueno.emit(
-      "juegoListo",
-      buildJuegoListo(guestProfile, jugadorID)
-    );
-
-    delete mesasDisponibles[duenoMesa];
-
-    console.log(
-      "✅ Juego listo:",
-      duenoMesa,
-      "vs",
-      jugadorID,
-      "uniformes:",
-      ownerProfile.uniformDrawable,
-      guestProfile.uniformDrawable
-    );
-  });
-
-  socket.on("jugada", (data) => {
-    socket.broadcast.emit("jugada", data);
-  });
-
-  socket.on("ballMove", (data) => {
-    socket.broadcast.emit("ballMove", data);
-  });
-
-  socket.on("patearBalon", (data) => {
-    socket.broadcast.emit("patearBalon", data);
-  });
-
-  socket.on("evento", (data) => {
-    socket.broadcast.emit("evento", data);
-  });
-
-  socket.on("disconnect", (reason) => {
-    for (const [jugadorID, mesa] of Object.entries(mesasDisponibles)) {
-      if (mesa.socketId === socket.id) {
-        delete mesasDisponibles[jugadorID];
-      }
-    }
-
-    console.log(
-      "❌ Usuario desconectado:",
-      socket.id,
-      "razón:",
-      reason
-    );
-  });
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, uptimeSec: Math.round(process.uptime()), ...game.stats() });
 });
 
 // Railway Public Networking está dirigido al puerto 3000.
-const PORT = 3000;
+// WS_PORT permite cambiarlo sin tocar el código (por ejemplo, en staging).
+const PORT = Number(process.env.WS_PORT) || 3000;
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `🚀 Servidor WebSocket corriendo en puerto ${PORT}`
-  );
+  console.log(`🚀 Servidor WebSocket corriendo en puerto ${PORT}`);
 });
